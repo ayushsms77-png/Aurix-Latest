@@ -56,7 +56,7 @@ const IG_URL = 'https://www.instagram.com/vivac_ayu';
 // Hardcoded per explicit instruction -- not derived from app.json/expoConfig.
 // Update these two lines manually at release time.
 const APP_VERSION = '17.7.0';
-const APP_BUILD = '072';
+const APP_BUILD = '073';
 // OTA (EAS Update) info, shown under System Information.
 const UPDATE_CHANNEL = Updates.channel || 'none';
 const RUNTIME_VERSION = Updates.runtimeVersion ? Updates.runtimeVersion.slice(0, 8) : 'n/a';
@@ -64,16 +64,16 @@ const RUNTIME_VERSION = Updates.runtimeVersion ? Updates.runtimeVersion.slice(0,
 // ---- App Updates section ----
 // Edit these at every release. They ship over the air together with the JS bundle.
 const RELEASE_INFO: { label: string; value: string }[] = [
-  { label: 'Release On', value: '03 Nov 2026' },
+  { label: 'Release On', value: '10 Nov 2026' },
   { label: 'Release Type', value: 'Feature Update' },
   { label: 'Channel', value: 'Stable' },
 ];
 const WHATS_NEW: string[] = [
   'New App Updates section in Profile.',
-  'Aurix can now get improvements over the air, no reinstall needed.',
+  'Aurix updates itself with the latest improvements. No need to reinstall!',
 ];
 
-// Lemonade glass icon (24x24, lucide-style stroke) used for the What's New row.
+// Lemonade glass icon (24x24 grid, same footprint as the lucide icons) used for the What's New row.
 const LemonadeIcon: React.FC<{ size?: number; color?: string }> = ({
   size = 20,
   color = COLORS.text.primary,
@@ -84,14 +84,14 @@ const LemonadeIcon: React.FC<{ size?: number; color?: string }> = ({
     viewBox="0 0 24 24"
     fill="none"
     stroke={color}
-    strokeWidth={2}
+    strokeWidth={1.75}
     strokeLinecap="round"
     strokeLinejoin="round"
   >
-    <Path d="M4 8h12l-1.5 13h-9z" />
-    <Path d="M4.6 13c1.8-1.3 3.6-1.3 5.4 0s3.6 1.3 5.4 0" />
-    <Path d="M8.2 3l1.8 8" />
-    <Path d="M12.2 8A3.4 3.4 0 1 1 15.65 11" />
+    <Path d="M5 7.6h11l-2 13.6H7z" />
+    <Path d="M6 14.5c1.5-1.3 3-1.3 4.5 0s3 1.3 4.5 0" />
+    <Path d="M7 2.6l1.3 8" />
+    <Path d="M12.63 7.6A3.2 3.2 0 1 1 15.59 10.4" />
   </Svg>
 );
 
