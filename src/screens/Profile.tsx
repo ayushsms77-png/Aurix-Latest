@@ -56,7 +56,7 @@ const IG_URL = 'https://www.instagram.com/vivac_ayu';
 // Hardcoded per explicit instruction -- not derived from app.json/expoConfig.
 // Update these two lines manually at release time.
 const APP_VERSION = '17.7.0';
-const APP_BUILD = '073';
+const APP_BUILD = '074';
 // OTA (EAS Update) info, shown under System Information.
 const UPDATE_CHANNEL = Updates.channel || 'none';
 const RUNTIME_VERSION = Updates.runtimeVersion ? Updates.runtimeVersion.slice(0, 8) : 'n/a';
@@ -64,8 +64,8 @@ const RUNTIME_VERSION = Updates.runtimeVersion ? Updates.runtimeVersion.slice(0,
 // ---- App Updates section ----
 // Edit these at every release. They ship over the air together with the JS bundle.
 const RELEASE_INFO: { label: string; value: string }[] = [
-  { label: 'Release On', value: '10 Nov 2026' },
-  { label: 'Release Type', value: 'Feature Update' },
+  { label: 'Release On', value: '20 Nov 2026' },
+  { label: 'Release Type', value: 'UI Improvements' },
   { label: 'Channel', value: 'Stable' },
 ];
 const WHATS_NEW: string[] = [
@@ -84,14 +84,14 @@ const LemonadeIcon: React.FC<{ size?: number; color?: string }> = ({
     viewBox="0 0 24 24"
     fill="none"
     stroke={color}
-    strokeWidth={1.75}
+    strokeWidth={2}
     strokeLinecap="round"
     strokeLinejoin="round"
   >
-    <Path d="M5 7.6h11l-2 13.6H7z" />
-    <Path d="M6 14.5c1.5-1.3 3-1.3 4.5 0s3 1.3 4.5 0" />
-    <Path d="M7 2.6l1.3 8" />
-    <Path d="M12.63 7.6A3.2 3.2 0 1 1 15.59 10.4" />
+    <Path d="M3.9 8.2h12.5l-2 12.8H5.9z" />
+    <Path d="M5 15c1.7-1.4 3.4-1.4 5.15 0s3.4 1.4 5.15 0" />
+    <Path d="M6.4 3l1.4 7.6" />
+    <Path d="M12.92 8.2A3.6 3.6 0 1 1 15.91 11.35" />
   </Svg>
 );
 
