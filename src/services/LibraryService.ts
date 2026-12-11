@@ -1,5 +1,9 @@
+import { Platform } from 'react-native';
+import * as SQLite from 'expo-sqlite';
 import {
   readJson,
+  readJsonStrict,
+  removeKey,
   writeJson,
   writeJsonDebounced,
   STORAGE_KEYS,
@@ -65,8 +69,30 @@ export type SavedPlaybackState = {
 };
 
 const MAX_RECENTS = 50;
-/** History is a log, so it is bounded by count rather than de-duplicated. */
-const MAX_HISTORY = 300;
+/**
+ * Listening history lives in SQLite and has no cap: every listen is kept.
+ * Only the newest page is held in memory at first; older pages load on demand
+ * as the History screen scrolls.
+ */
+const HISTORY_PAGE = 200;
+/** Cap used ONLY if SQLite cannot be opened and history falls back to AsyncStorage. */
+const FALLBACK_MAX_HISTORY = 300;
+const HISTORY_DB_NAME = 'aurix.db';
+const MIGRATED_FLAG = 'legacy_history_migrated';
+
+type HistoryRow = { id: string; played_at: number; track_json: string };
+
+function rowsToEntries(rows: HistoryRow[]): HistoryEntry[] {
+  const out: HistoryEntry[] = [];
+  for (const r of rows) {
+    try {
+      out.push({ id: r.id, playedAt: r.played_at, track: JSON.parse(r.track_json) as Track });
+    } catch {
+      // One unreadable row must not take the whole page down with it.
+    }
+  }
+  return out;
+}
 
 /**
  * All locally-persisted user data: liked songs, playlists, recents, settings.
@@ -78,6 +104,16 @@ class LibraryServiceImpl {
   private playlists: Playlist[] = [];
   private recents: Track[] = [];
   private history: HistoryEntry[] = [];
+  /** Total listens ever recorded, not just the page held in memory. */
+  private historyTotal = 0;
+  private historyHasMore = false;
+  private historyLoadingMore = false;
+  /** Last row loaded so far; the next older page starts after it. */
+  private historyCursor: { playedAt: number; id: string } | null = null;
+  /** Bumped by clearHistory so a page fetch already in flight is discarded. */
+  private historyEpoch = 0;
+  /** Null when SQLite is unavailable; history then falls back to AsyncStorage. */
+  private historyDb: SQLite.SQLiteDatabase | null = null;
 
   /**
    * Notified whenever library data changes from OUTSIDE the React hook --
@@ -105,12 +141,11 @@ class LibraryServiceImpl {
 
   private async performLoad(): Promise<void> {
 
-    const [liked, playlists, recents, settings, listenHistory, history] = await Promise.all([
+    const [liked, playlists, recents, settings, searchHistory] = await Promise.all([
       readJson<Track[]>(STORAGE_KEYS.likedTracks, []),
       readJson<Playlist[]>(STORAGE_KEYS.playlists, []),
       readJson<Track[]>(STORAGE_KEYS.recentlyPlayed, []),
       readJson<Partial<AppSettings>>(STORAGE_KEYS.settings, {}),
-      readJson<HistoryEntry[]>(STORAGE_KEYS.history, []),
       readJson<string[]>(STORAGE_KEYS.searchHistory, []),
     ]);
 
@@ -126,8 +161,8 @@ class LibraryServiceImpl {
       // written by an older build.
       profile: { ...DEFAULT_PROFILE, ...(stored.profile ?? {}) },
     };
-    this.searchHistory = Array.isArray(history) ? history : [];
-    this.history = Array.isArray(listenHistory) ? listenHistory : [];
+    this.searchHistory = Array.isArray(searchHistory) ? searchHistory : [];
+    await this.initHistoryStore();
   }
 
   /** Subscribe to out-of-band changes. Returns an unsubscribe function. */
@@ -343,8 +378,56 @@ class LibraryServiceImpl {
 
   // ---- listening history ------------------------------------------------
 
+  /** The newest listens currently in memory (older pages load on demand). */
   getHistory(): HistoryEntry[] {
     return [...this.history];
+  }
+
+  /** Every listen ever recorded, not just the page currently in memory. */
+  getHistoryCount(): number {
+    return this.historyTotal;
+  }
+
+  /** True while older listens exist in the database beyond what is loaded. */
+  hasMoreHistory(): boolean {
+    return this.historyHasMore;
+  }
+
+  /** Load the next page of older listens into memory. Resolves true if any were added. */
+  async loadMoreHistory(): Promise<boolean> {
+    const db = this.historyDb;
+    const cursor = this.historyCursor;
+    if (!db || !cursor || !this.historyHasMore || this.historyLoadingMore) return false;
+
+    const epoch = this.historyEpoch;
+    this.historyLoadingMore = true;
+    try {
+      const rows = await db.getAllAsync<HistoryRow>(
+        `SELECT id, played_at, track_json FROM listens
+         WHERE played_at < ? OR (played_at = ? AND id < ?)
+         ORDER BY played_at DESC, id DESC LIMIT ?`,
+        cursor.playedAt,
+        cursor.playedAt,
+        cursor.id,
+        HISTORY_PAGE
+      );
+      // History was cleared while this page was loading: drop it.
+      if (epoch !== this.historyEpoch) return false;
+
+      const last = rows[rows.length - 1];
+      if (last) this.historyCursor = { playedAt: last.played_at, id: last.id };
+      this.historyHasMore = rows.length === HISTORY_PAGE;
+
+      const older = rowsToEntries(rows);
+      if (older.length > 0) this.history = [...this.history, ...older];
+      this.notifyChanged();
+      return older.length > 0;
+    } catch (e) {
+      if (__DEV__) console.warn('[history] loading older listens failed', e);
+      return false;
+    } finally {
+      this.historyLoadingMore = false;
+    }
   }
 
   /**
@@ -352,21 +435,139 @@ class LibraryServiceImpl {
    * for a while -- tapping a track and skipping it immediately must not count.
    */
   recordListen(track: Track): HistoryEntry {
+    const playedAt = Date.now();
     const entry: HistoryEntry = {
-      id: `${track.id}:${Date.now()}`,
+      id: `${track.id}:${playedAt}`,
       track: stripStream(track),
-      playedAt: Date.now(),
+      playedAt,
     };
 
-    this.history = [entry, ...this.history].slice(0, MAX_HISTORY);
-    writeJsonDebounced(STORAGE_KEYS.history, this.history, 1000);
+    this.history = [entry, ...this.history];
+    this.historyTotal += 1;
+    if (this.historyDb) {
+      void this.persistListen(this.historyDb, entry);
+    } else {
+      // SQLite unavailable: keep the old bounded AsyncStorage log working.
+      this.history = this.history.slice(0, FALLBACK_MAX_HISTORY);
+      this.historyTotal = this.history.length;
+      writeJsonDebounced(STORAGE_KEYS.history, this.history, 1000);
+    }
     this.notifyChanged();
     return entry;
   }
 
   clearHistory(): void {
     this.history = [];
-    writeJsonDebounced(STORAGE_KEYS.history, this.history, 200);
+    this.historyTotal = 0;
+    this.historyHasMore = false;
+    this.historyCursor = null;
+    this.historyEpoch += 1;
+
+    const db = this.historyDb;
+    if (db) {
+      db.runAsync('DELETE FROM listens').catch((e) => {
+        if (__DEV__) console.warn('[history] clear failed', e);
+      });
+    }
+    // Also drop the pre-SQLite copy, so "clear" really clears everything.
+    void removeKey(STORAGE_KEYS.history);
+  }
+
+  private async persistListen(db: SQLite.SQLiteDatabase, entry: HistoryEntry): Promise<void> {
+    try {
+      await db.runAsync(
+        'INSERT OR IGNORE INTO listens (id, played_at, track_json) VALUES (?, ?, ?)',
+        entry.id,
+        entry.playedAt,
+        JSON.stringify(entry.track)
+      );
+    } catch (e) {
+      if (__DEV__) console.warn('[history] saving listen failed', e);
+    }
+  }
+
+  /**
+   * Open the SQLite history store, import the old AsyncStorage log once, and
+   * load the newest page. Any failure falls back to the old bounded
+   * AsyncStorage history, so listening history can never break app start-up.
+   */
+  private async initHistoryStore(): Promise<void> {
+    if (Platform.OS !== 'web') {
+      try {
+        const db = await SQLite.openDatabaseAsync(HISTORY_DB_NAME);
+        await db.execAsync(`
+          PRAGMA journal_mode = WAL;
+          CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS listens (
+            id TEXT PRIMARY KEY NOT NULL,
+            played_at INTEGER NOT NULL,
+            track_json TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_listens_recent ON listens (played_at DESC, id DESC);
+        `);
+        await this.migrateLegacyHistory(db);
+
+        const countRow = await db.getFirstAsync<{ c: number }>('SELECT COUNT(*) AS c FROM listens');
+        const rows = await db.getAllAsync<HistoryRow>(
+          'SELECT id, played_at, track_json FROM listens ORDER BY played_at DESC, id DESC LIMIT ?',
+          HISTORY_PAGE
+        );
+
+        this.historyDb = db;
+        this.history = rowsToEntries(rows);
+        this.historyTotal = countRow?.c ?? this.history.length;
+        this.historyHasMore = rows.length === HISTORY_PAGE;
+        const last = rows[rows.length - 1];
+        this.historyCursor = last ? { playedAt: last.played_at, id: last.id } : null;
+        return;
+      } catch (e) {
+        if (__DEV__) console.warn('[history] SQLite unavailable, using AsyncStorage', e);
+        this.historyDb = null;
+      }
+    }
+
+    const legacy = await readJson<HistoryEntry[]>(STORAGE_KEYS.history, []);
+    this.history = Array.isArray(legacy) ? legacy.slice(0, FALLBACK_MAX_HISTORY) : [];
+    this.historyTotal = this.history.length;
+    this.historyHasMore = false;
+    this.historyCursor = null;
+  }
+
+  /**
+   * One-time import of the pre-SQLite AsyncStorage log. All-or-nothing, and it
+   * leaves the old key untouched as a backup. A failed read throws, so it is
+   * retried on the next launch instead of being recorded as "nothing to import".
+   */
+  private async migrateLegacyHistory(db: SQLite.SQLiteDatabase): Promise<void> {
+    const done = await db.getFirstAsync<{ value: string }>(
+      'SELECT value FROM meta WHERE key = ?',
+      MIGRATED_FLAG
+    );
+    if (done) return;
+
+    const legacy = await readJsonStrict<HistoryEntry[]>(STORAGE_KEYS.history);
+    const entries = Array.isArray(legacy)
+      ? legacy.filter(
+          (e) => e && typeof e.id === 'string' && typeof e.playedAt === 'number' && e.track
+        )
+      : [];
+
+    await db.execAsync('BEGIN');
+    try {
+      for (const e of entries) {
+        await db.runAsync(
+          'INSERT OR IGNORE INTO listens (id, played_at, track_json) VALUES (?, ?, ?)',
+          e.id,
+          e.playedAt,
+          JSON.stringify(e.track)
+        );
+      }
+      await db.runAsync('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', MIGRATED_FLAG, '1');
+      await db.execAsync('COMMIT');
+    } catch (err) {
+      await db.execAsync('ROLLBACK').catch(() => undefined);
+      throw err;
+    }
   }
 
   // ---- settings ---------------------------------------------------------

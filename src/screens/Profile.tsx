@@ -30,6 +30,7 @@ import Svg, { Path } from 'react-native-svg';
 import * as ImagePicker from 'expo-image-picker';
 import * as Updates from 'expo-updates';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Directory, File, Paths } from 'expo-file-system';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { COLORS, SIZES, FONTS } from '../constants/theme';
@@ -56,7 +57,7 @@ const IG_URL = 'https://www.instagram.com/vivac_ayu';
 // Hardcoded per explicit instruction -- not derived from app.json/expoConfig.
 // Update these two lines manually at release time.
 const APP_VERSION = '17.7.0';
-const APP_BUILD = '074';
+const APP_BUILD = '075';
 // OTA (EAS Update) info, shown under System Information.
 const UPDATE_CHANNEL = Updates.channel || 'none';
 const RUNTIME_VERSION = Updates.runtimeVersion ? Updates.runtimeVersion.slice(0, 8) : 'n/a';
@@ -64,7 +65,7 @@ const RUNTIME_VERSION = Updates.runtimeVersion ? Updates.runtimeVersion.slice(0,
 // ---- App Updates section ----
 // Edit these at every release. They ship over the air together with the JS bundle.
 const RELEASE_INFO: { label: string; value: string }[] = [
-  { label: 'Release On', value: '20 Nov 2026' },
+  { label: 'Release On', value: '11 Dec 2026' },
   { label: 'Release Type', value: 'UI Improvements' },
   { label: 'Channel', value: 'Stable' },
 ];
@@ -72,6 +73,26 @@ const WHATS_NEW: string[] = [
   'New App Updates section in Profile.',
   'Aurix updates itself with the latest improvements. No need to reinstall!',
 ];
+
+// ---- Profile picture ----
+const PROFILE_PIC_KEY = '@aurix_profile_pic';
+/**
+ * Persistent app storage. The image picker hands back a file in the CACHE
+ * folder, which Android can clear at any time (cleaner apps, low storage), so
+ * the picture is copied here instead and only this path is remembered.
+ */
+const avatarDir = new Directory(Paths.document, 'profile');
+
+/** Copy a picked image out of the cache into persistent storage; resolves to its new uri. */
+async function persistAvatar(sourceUri: string): Promise<string> {
+  avatarDir.create({ idempotent: true, intermediates: true });
+  const destination = new File(avatarDir, `avatar-${Date.now()}.jpg`);
+  await new File(sourceUri).copy(destination);
+  return destination.uri;
+}
+
+/** True for pictures we saved ourselves (safe to delete when replaced). */
+const isPersistedAvatar = (uri: string): boolean => uri.includes('/profile/avatar-');
 
 // Lemonade glass icon (24x24 grid, same footprint as the lucide icons) used for the What's New row.
 const LemonadeIcon: React.FC<{ size?: number; color?: string }> = ({
@@ -196,7 +217,7 @@ const PulseDots: React.FC = () => {
 export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<NativeStackNavigationProp<StackParams>>();
-  const { profile, saveProfile, history, liked } = useLibrary();
+  const { profile, saveProfile, historyCount, liked } = useLibrary();
 
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(profile.name);
@@ -211,9 +232,39 @@ export default function ProfileScreen() {
   const [showWhatsNew, setShowWhatsNew] = useState(false);
 
   useEffect(() => {
-    AsyncStorage.getItem('@aurix_profile_pic').then((uri) => {
-      if (uri) setProfileImageUri(uri);
-    });
+    let cancelled = false;
+    (async () => {
+      try {
+        const stored = await AsyncStorage.getItem(PROFILE_PIC_KEY);
+        if (!stored) return;
+
+        let uri = stored;
+        if (stored.startsWith('file://')) {
+          if (!new File(stored).exists) {
+            // The system already cleared the old cache copy. Forget the dead
+            // path so the initial shows instead of a blank circle.
+            await AsyncStorage.removeItem(PROFILE_PIC_KEY);
+            return;
+          }
+          if (!isPersistedAvatar(stored)) {
+            // Still in the cache: move it to persistent storage before the
+            // system wipes it.
+            try {
+              uri = await persistAvatar(stored);
+              await AsyncStorage.setItem(PROFILE_PIC_KEY, uri);
+            } catch {
+              uri = stored;
+            }
+          }
+        }
+        if (!cancelled) setProfileImageUri(uri);
+      } catch {
+        // The picture is cosmetic; never let it break the screen.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const pickImage = async () => {
@@ -225,9 +276,24 @@ export default function ProfileScreen() {
         quality: 0.8,
       });
       if (!result.canceled && result.assets[0]) {
-        const uri = result.assets[0].uri;
+        const picked = result.assets[0].uri;
+        let uri = picked;
+        try {
+          uri = await persistAvatar(picked);
+        } catch (e) {
+          console.warn('Could not keep the picture permanently, using the temporary copy', e);
+        }
+        const previous = profileImageUri;
         setProfileImageUri(uri);
-        await AsyncStorage.setItem('@aurix_profile_pic', uri);
+        await AsyncStorage.setItem(PROFILE_PIC_KEY, uri);
+        if (previous && previous !== uri && isPersistedAvatar(previous)) {
+          try {
+            const old = new File(previous);
+            if (old.exists) old.delete();
+          } catch {
+            // Leaving an old file behind is harmless.
+          }
+        }
       }
     } catch (e) {
       console.error('Image picker error', e);
@@ -278,7 +344,11 @@ export default function ProfileScreen() {
         <View style={styles.identityRow}>
           <TouchableOpacity onPress={editing ? pickImage : undefined} style={styles.avatar}>
             {profileImageUri ? (
-              <Image source={{ uri: profileImageUri }} style={styles.avatarImage} />
+              <Image
+                source={{ uri: profileImageUri }}
+                style={styles.avatarImage}
+                onError={() => setProfileImageUri(null)}
+              />
             ) : (
               <Text style={styles.avatarInitial}>{initial}</Text>
             )}
@@ -343,7 +413,7 @@ export default function ProfileScreen() {
             activeOpacity={0.8}
             onPress={() => navigation.navigate('History')}
           >
-            <StatCard icon={<Clock color={COLORS.accent.green} size={20} />} value={history.length} label="Listening History" />
+            <StatCard icon={<Clock color={COLORS.accent.green} size={20} />} value={historyCount} label="Listening History" />
           </TouchableOpacity>
         </View>
 
@@ -435,7 +505,7 @@ export default function ProfileScreen() {
                     <Text style={styles.tokMuted}>,</Text>
                   </Text>
                   <Text style={styles.termLine}>
-                    <Text style={styles.tokMuted}>{'    '}single: </Text>
+                    <Text style={styles.tokMuted}>{'    '}Iron Man: </Text>
                     <Text style={styles.tokString}>'true'</Text>
                   </Text>
                   <View style={styles.termLastLine}>

@@ -28,6 +28,23 @@ export async function readJson<T>(k: string, fallback: T): Promise<T> {
   }
 }
 
+/**
+ * Like readJson, but a failed READ propagates. Callers that must tell "nothing
+ * stored" (null) apart from "could not read it" (throws) use this -- e.g. a
+ * one-time migration that must not be marked done after a failed read.
+ * A value that is present but corrupt is unrecoverable, so it reads as null.
+ */
+export async function readJsonStrict<T>(k: string): Promise<T | null> {
+  if (pending.has(k)) return pending.get(k) as T;
+  const raw = await AsyncStorage.getItem(key(k));
+  if (raw == null) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
 export async function writeJson(k: string, value: unknown): Promise<void> {
   try {
     pending.delete(k);

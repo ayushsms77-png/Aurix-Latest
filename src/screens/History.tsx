@@ -60,7 +60,7 @@ export default function HistoryScreen() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const { playTrack, currentTrack, isPlaying, isLoading, togglePlayPause, next } = usePlayer();
-  const { history, clearHistory } = useLibrary();
+  const { history, clearHistory, hasMoreHistory, loadMoreHistory } = useLibrary();
 
   const sections = useMemo(() => groupByDay(history), [history]);
 
@@ -131,6 +131,10 @@ export default function HistoryScreen() {
           contentContainerStyle={{ paddingBottom: SIZES.bottomInset }}
           showsVerticalScrollIndicator={false}
           stickySectionHeadersEnabled={false}
+          onEndReached={() => {
+            if (hasMoreHistory) loadMoreHistory();
+          }}
+          onEndReachedThreshold={0.6}
           initialNumToRender={12}
           windowSize={9}
           removeClippedSubviews

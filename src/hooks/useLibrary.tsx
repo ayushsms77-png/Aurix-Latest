@@ -24,6 +24,11 @@ type LibraryContextType = {
   recentlyPlayed: Track[];
   /** Listening log, newest first. */
   history: HistoryEntry[];
+  /** Every listen ever recorded; `history` only holds the newest pages. */
+  historyCount: number;
+  hasMoreHistory: boolean;
+  /** Load the next page of older listens into `history`. */
+  loadMoreHistory: () => void;
   clearHistory: () => void;
   /** Mark a playlist as recently accessed, so it sorts to the top. */
   touchPlaylist: (playlistId: string) => void;
@@ -62,6 +67,8 @@ export const LibraryProvider: React.FC<{ children: ReactNode }> = ({ children })
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [recentlyPlayed, setRecentlyPlayed] = useState<Track[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [historyCount, setHistoryCount] = useState(0);
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(LibraryService.getSettings());
   const [isLoaded, setIsLoaded] = useState(false);
 
@@ -73,6 +80,8 @@ export const LibraryProvider: React.FC<{ children: ReactNode }> = ({ children })
     setPlaylists(LibraryService.getPlaylists());
     setRecentlyPlayed(LibraryService.getRecentlyPlayed());
     setHistory(LibraryService.getHistory());
+    setHistoryCount(LibraryService.getHistoryCount());
+    setHasMoreHistory(LibraryService.hasMoreHistory());
     setSettings(LibraryService.getSettings());
   }, []);
 
@@ -88,6 +97,11 @@ export const LibraryProvider: React.FC<{ children: ReactNode }> = ({ children })
     LibraryService.clearHistory();
     sync();
   }, [sync]);
+
+  // The service notifies when the page lands, which re-syncs this hook.
+  const loadMoreHistory = useCallback(() => {
+    void LibraryService.loadMoreHistory();
+  }, []);
 
   const saveProfile = useCallback(
     (patch: Partial<UserProfile>) => {
@@ -262,6 +276,9 @@ export const LibraryProvider: React.FC<{ children: ReactNode }> = ({ children })
       playlists,
       recentlyPlayed,
       history,
+      historyCount,
+      hasMoreHistory,
+      loadMoreHistory,
       clearHistory,
       touchPlaylist,
       settings,
@@ -288,6 +305,9 @@ export const LibraryProvider: React.FC<{ children: ReactNode }> = ({ children })
       playlists,
       recentlyPlayed,
       history,
+      historyCount,
+      hasMoreHistory,
+      loadMoreHistory,
       clearHistory,
       touchPlaylist,
       settings,
